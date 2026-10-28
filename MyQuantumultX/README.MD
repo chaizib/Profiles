@@ -36,3 +36,6 @@
 
 ![](https://raw.githubusercontent.com/chaizib/Profiles/master/MyQuantumultX/%E6%97%A5%E5%BF%972.jpg)
 
+Geoip库
+
+https://raw.githubusercontent.com/Loyalsoldier/geoip/refs/heads/release/Country-without-asn.mmdb
