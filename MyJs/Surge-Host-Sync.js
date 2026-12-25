@@ -10,7 +10,7 @@ const IGNORED_HOST_KEYS = new Set(["localhost", "*.local"]);
 const IGNORED_HOST_VALUES = new Set(["0.0.0.0", "::", "127.0.0.1", "::1", "localhost"]);
 
 async function operator(proxies = [], targetPlatform, context) {
-  const $ = $substore;
+  const $ = (typeof $substore !== "undefined" && $substore) ? $substore : null;
   const sources = [];
   for (const [key, value] of Object.entries(context?.source || {})) {
     if (!key.startsWith("_") && value && typeof value === "object" && (value.url || value.content || value.source)) {
@@ -114,14 +114,14 @@ async function resolveHostMap($, subKey, subMeta, context, isSingle) {
   const rawContent = extractRawContent(context, subKey, subMeta, isSingle);
   if (rawContent) {
     const body = String(rawContent).replace(/^\uFEFF/, "");
-    if (!isHtmlError(body) && isSurgeConfig(body)) {
-      const parsed = parseSurgeHostSection(body);
+    if (!isHtmlError(body) && (isSurgeConfig(body) || isClashConfig(body))) {
+      const parsed = isSurgeConfig(body) ? parseSurgeHostSection(body) : parseClashHostSection(body);
       if (hasRules(parsed)) {
         writeCache(cacheKey, { updatedAt: Date.now(), ...parsed }, $);
         return { ...parsed, origin: "context.raw" };
       }
 
-      const cachedMap = fallbackFromCache($, subKey, cacheKey, "context.raw 无有效 [Host]");
+      const cachedMap = fallbackFromCache($, subKey, cacheKey, "context.raw 无有效 [Host]/hosts");
       if (cachedMap) return cachedMap;
       return { ...parsed, origin: "context.raw" };
     }
@@ -160,11 +160,11 @@ async function resolveHostMap($, subKey, subMeta, context, isSingle) {
       if (!body || isHtmlError(body)) {
         throw new Error("响应为空或返回 HTML 错误页");
       }
-      if (!isSurgeConfig(body)) {
-        throw new Error("响应不含有效 Surge 配置段");
+      if (!isSurgeConfig(body) && !isClashConfig(body)) {
+        throw new Error("响应不含有效 Surge/Hosts 配置段");
       }
 
-      const parsed = parseSurgeHostSection(body);
+      const parsed = isSurgeConfig(body) ? parseSurgeHostSection(body) : parseClashHostSection(body);
       if (hasRules(parsed)) {
         writeCache(cacheKey, { updatedAt: Date.now(), ...parsed }, $);
         return { ...parsed, origin: "http" };
@@ -341,6 +341,37 @@ function parseSurgeHostSection(content) {
   const wildcardRules = Array.from(wildcardMap, ([suffix, target]) => ({ suffix, target }))
     .sort((a, b) => b.suffix.length - a.suffix.length);
 
+  return { exactMap, wildcardRules };
+}
+
+function isClashConfig(body) {
+  return /^hosts:\s*(?:#.*)?$/m.test(body) && /^proxies:\s*(?:#.*)?$/m.test(body);
+}
+
+function parseClashHostSection(content) {
+  const exactMap = {};
+  const wildcardMap = new Map();
+  const lines = String(content).replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n");
+  let inHosts = false;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (!/^\s/.test(rawLine)) {
+      inHosts = /^hosts:\s*(?:#.*)?$/.test(trimmed);
+      continue;
+    }
+    if (!inHosts) continue;
+    const m = rawLine.match(/^\s+(['"]?)([^:'"#]+?)\1\s*:\s*(['"]?)([^'"#]+?)\3\s*(?:#.*)?$/);
+    if (!m) continue;
+    const key = m[2].trim().toLowerCase();
+    const val = m[4].trim();
+    if (!key || !val || IGNORED_HOST_KEYS.has(key.split(":")[0]) || IGNORED_HOST_VALUES.has(val.toLowerCase())) continue;
+    if (val.startsWith("server:") || val === "system") continue;
+    if (key.startsWith("*.") && key.length > 2) wildcardMap.set(key.slice(1), val);
+    else if (!key.includes("*")) exactMap[key] = val;
+  }
+  const wildcardRules = Array.from(wildcardMap, ([suffix, target]) => ({ suffix, target }))
+    .sort((a, b) => b.suffix.length - a.suffix.length);
   return { exactMap, wildcardRules };
 }
 
